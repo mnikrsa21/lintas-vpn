@@ -179,6 +179,9 @@ object WarpApiClient {
                         enrollMasque(identity)
                     }
                 }
+                // SSH only borrows the identity's tunnel addresses; it does not
+                // change how WARP is registered.
+                VpnProtocol.SSH -> identity
             }
         }
 

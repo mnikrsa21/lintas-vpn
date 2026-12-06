@@ -60,26 +60,43 @@ pub fn open(
     timeout: Duration,
 ) -> io::Result<TcpStream> {
     let proxy = proxy.filter(|config| config.is_enabled());
-
     let mut stream = match proxy {
         None => dial(target.host, target.port, timeout)?,
-        Some(config) => {
-            let mut stream = dial(&config.host, config.port, timeout)?;
-            match config.kind {
-                Some(ProxyKind::Http) => http_connect(&mut stream, target, config)?,
-                Some(ProxyKind::Socks5) => socks5_connect(&mut stream, target, config)?,
-                None => unreachable!("filtered above"),
-            }
-            stream
-        }
+        Some(config) => dial(&config.host, config.port, timeout)?,
     };
+    handshake(&mut stream, target, proxy, payload, timeout)?;
+    Ok(stream)
+}
+
+/// Performs the proxy handshake and writes the payload on a stream that is
+/// already connected to the proxy (or to the target when no proxy is set).
+///
+/// The Android service dials and protects the socket itself, so the custom
+/// transports call this instead of [`open`].
+pub fn handshake(
+    stream: &mut TcpStream,
+    target: Target,
+    proxy: Option<&ProxyConfig>,
+    payload: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.set_nodelay(true)?;
+
+    if let Some(config) = proxy.filter(|config| config.is_enabled()) {
+        match config.kind {
+            Some(ProxyKind::Http) => http_connect(stream, target, config)?,
+            Some(ProxyKind::Socks5) => socks5_connect(stream, target, config)?,
+            None => {}
+        }
+    }
 
     if !payload.is_empty() {
         stream.write_all(payload)?;
         stream.flush()?;
     }
-
-    Ok(stream)
+    Ok(())
 }
 
 fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {

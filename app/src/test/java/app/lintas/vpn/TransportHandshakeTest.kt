@@ -13,6 +13,10 @@ class TransportHandshakeTest {
         )
         assertEquals(5, TransportHandshake.timeoutTicks(TunnelTransport.WIREGUARD))
         assertEquals(15, TransportHandshake.timeoutTicks(TunnelTransport.MASQUE))
+        assertTrue(
+            TransportHandshake.timeoutTicks(TunnelTransport.SSH) >
+                TransportHandshake.timeoutTicks(TunnelTransport.MASQUE),
+        )
     }
 
     @Test fun establishedComesFromTheNativeFlag() {

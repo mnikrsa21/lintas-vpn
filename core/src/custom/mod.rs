@@ -17,3 +17,5 @@
 pub mod base64;
 pub mod payload;
 pub mod proxy;
+pub mod ssh;
+pub mod tun2socks;

@@ -4,7 +4,8 @@ import android.content.Context
 
 enum class VpnProtocol(val wireValue: String, val label: String) {
     WIREGUARD("wireguard", "WireGuard"),
-    MASQUE("masque", "MASQUE");
+    MASQUE("masque", "MASQUE"),
+    SSH("ssh", "SSH");
 
     companion object {
         fun fromWire(value: String?): VpnProtocol =

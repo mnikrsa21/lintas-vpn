@@ -52,6 +52,25 @@ public final class NativeCore {
             boolean dnsCacheEnabled
     );
 
+    public static native long startSsh(
+            int tunFd,
+            int tcpFd,
+            String sshHost,
+            int sshPort,
+            String sshUser,
+            String sshPassword,
+            String sshKeyPem,
+            String hostKeyPin,
+            String proxyKind,
+            String proxyHost,
+            int proxyPort,
+            String proxyUsername,
+            String proxyPassword,
+            String payload,
+            String localIpv4,
+            int mtu
+    );
+
     public static native void stop(long handle);
 
     public static native boolean isRunning(long handle);

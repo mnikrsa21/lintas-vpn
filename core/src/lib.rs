@@ -858,6 +858,124 @@ pub extern "system" fn Java_app_lintas_core_NativeCore_startMasque(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_lintas_core_NativeCore_startSsh(
+    mut env: JNIEnv,
+    _class: JClass,
+    tun_fd: jint,
+    tcp_fd: jint,
+    ssh_host: JString,
+    ssh_port: jint,
+    ssh_user: JString,
+    ssh_password: JString,
+    ssh_key_pem: JString,
+    host_key_pin: JString,
+    proxy_kind: JString,
+    proxy_host: JString,
+    proxy_port: jint,
+    proxy_username: JString,
+    proxy_password: JString,
+    payload: JString,
+    local_ipv4: JString,
+    mtu: jint,
+) -> jlong {
+    if tun_fd < 0 || tcp_fd < 0 {
+        return 0;
+    }
+
+    let Some(host) = read_string(&mut env, ssh_host) else {
+        return 0;
+    };
+    let Some(user) = read_string(&mut env, ssh_user) else {
+        return 0;
+    };
+    let password = read_string(&mut env, ssh_password).unwrap_or_default();
+    let key_pem = read_string(&mut env, ssh_key_pem).unwrap_or_default();
+    if password.is_empty() && key_pem.trim().is_empty() {
+        return 0;
+    }
+    let Some(local) = read_string(&mut env, local_ipv4) else {
+        return 0;
+    };
+    let local_ipv4: IpAddr = match local.parse() {
+        Ok(address) => address,
+        Err(_) => return 0,
+    };
+    let IpAddr::V4(local_ipv4) = local_ipv4 else {
+        return 0;
+    };
+
+    let kind = read_string(&mut env, proxy_kind).unwrap_or_default();
+    let proxy_kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "http" => Some(custom::proxy::ProxyKind::Http),
+        "socks5" | "socks" => Some(custom::proxy::ProxyKind::Socks5),
+        _ => None,
+    };
+    let proxy = custom::proxy::ProxyConfig {
+        kind: proxy_kind,
+        host: read_string(&mut env, proxy_host).unwrap_or_default(),
+        port: proxy_port.max(0) as u16,
+        username: read_string(&mut env, proxy_username).unwrap_or_default(),
+        password: read_string(&mut env, proxy_password).unwrap_or_default(),
+    };
+
+    let payload_template = read_string(&mut env, payload).unwrap_or_default();
+    let context = custom::payload::PayloadContext {
+        host: &host,
+        port: ssh_port.max(0) as u16,
+        user: &user,
+        password: &password,
+        user_agent: "Lintas",
+    };
+    let payload = custom::payload::expand(&payload_template, &context);
+
+    let options = custom::ssh::SshOptions {
+        host,
+        port: ssh_port.max(0) as u16,
+        user,
+        password,
+        key_pem,
+        host_key_pin: read_string(&mut env, host_key_pin).unwrap_or_default(),
+        proxy: Some(proxy).filter(|config| config.is_enabled()),
+        payload,
+        local_ipv4: local_ipv4.octets(),
+        mtu: mtu.max(576) as usize,
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stats = Arc::new(Stats::new());
+    let alive = Arc::new(AtomicBool::new(true));
+    let last_error = Arc::new(Mutex::new(None));
+    let thread_stop = stop.clone();
+    let thread_stats = stats.clone();
+    let thread_alive = alive.clone();
+    let thread_error = last_error.clone();
+    let spawned = thread::Builder::new()
+        .name("lintas-ssh".to_string())
+        .spawn(move || {
+            if let Err(error) = custom::ssh::run(options, tun_fd, tcp_fd, thread_stop, thread_stats)
+            {
+                let message = format!("{error:?}");
+                logcat(&format!("ssh: {message}"));
+                if let Ok(mut slot) = thread_error.lock() {
+                    *slot = Some(message);
+                }
+            }
+            thread_alive.store(false, Ordering::Relaxed);
+        });
+
+    match spawned {
+        Ok(thread) => Box::into_raw(Box::new(Handle {
+            stop,
+            stats,
+            alive,
+            last_error,
+            thread: Some(thread),
+        })) as jlong,
+        Err(_) => 0,
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_lintas_core_NativeCore_stop(
     _env: JNIEnv,
     _class: JClass,

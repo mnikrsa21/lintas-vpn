@@ -17,6 +17,25 @@ ring = "0.17"
 anyhow = "1"
 pem = "3"
 x509-parser = "0.16"
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "cipher-aes-gcm",
+    "cipher-aes-ctr",
+    "cipher-aes-cbc",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+smoltcp = { version = "0.14", default-features = false, features = [
+    "std",
+    "medium-ip",
+    "proto-ipv4",
+    "socket-tcp",
+] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 
 [profile.release]
 lto = true

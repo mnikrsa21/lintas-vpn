@@ -41,12 +41,16 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.io.File
 
 class LintasVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var udpPfd: ParcelFileDescriptor? = null
     private var udpSocket: DatagramSocket? = null
+    private var sshPfd: ParcelFileDescriptor? = null
+    private var sshSocket: Socket? = null
     private var masqueCertFile: File? = null
     private var masqueKeyFile: File? = null
     private val nativeLock = Any()
@@ -95,6 +99,7 @@ class LintasVpnService : VpnService() {
         when (intent?.action) {
             ACTION_START -> startTunnel(VpnProtocol.WIREGUARD)
             ACTION_START_MASQUE -> startTunnel(VpnProtocol.MASQUE)
+            ACTION_START_SSH -> startTunnel(VpnProtocol.SSH)
             ACTION_STOP -> stopTunnel(startId)
             ACTION_SWITCH -> switchProtocol(
                 VpnProtocol.fromWire(intent.getStringExtra(EXTRA_PROTOCOL)),
@@ -200,6 +205,7 @@ class LintasVpnService : VpnService() {
                             onRoundExhausted("MASQUE belum siap")
                         }
                     }
+                    VpnProtocol.SSH -> startSshTunnel(prepared)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -265,6 +271,7 @@ class LintasVpnService : VpnService() {
                     failAndStop("MASQUE belum siap")
                 }
             }
+            VpnProtocol.SSH -> startSshTunnel(prepared)
         }
     }
 
@@ -444,6 +451,8 @@ class LintasVpnService : VpnService() {
                 "WireGuard tidak mendapat balasan. Jaringan mungkin memblokir UDP; coba MASQUE."
             VpnProtocol.MASQUE ->
                 "MASQUE tidak mendapat balasan. Coba WireGuard di Dokumen → Protokol."
+            VpnProtocol.SSH ->
+                "SSH tidak bisa terhubung. Periksa akun dan server di Dokumen → SSH."
         }
     }
 
@@ -534,6 +543,109 @@ class LintasVpnService : VpnService() {
 
         setNativeHandle(handle)
         markTransportStarted(TunnelTransport.MASQUE)
+    }
+
+    @Synchronized
+    private fun startSshTunnel(identity: WarpIdentity) {
+        if (!tunnelRequested) return
+        val settings = SshSettingsStore.load(this)
+        if (!settings.isConfigured) {
+            failAndStop("Lengkapi akun SSH di Dokumen")
+            return
+        }
+
+        // The SSH socket is protected before the TUN exists, so establishTun
+        // below cannot pull it into the tunnel. When a proxy is configured the
+        // socket targets the proxy; the native side performs the CONNECT and
+        // then starts SSH to the real host.
+        val connectHost = if (settings.proxyEnabled) settings.proxyHost else settings.host
+        val connectPort = if (settings.proxyEnabled) settings.proxyPort else settings.port
+        val address = resolveOnUnderlyingNetwork(connectHost)
+        if (address == null) {
+            onRoundExhausted("Host SSH tidak bisa di-resolve")
+            return
+        }
+
+        val socket = Socket()
+        if (!protect(socket)) {
+            runCatching { socket.close() }
+            onRoundExhausted("Gagal melindungi socket SSH")
+            return
+        }
+        networkMonitor?.selectedNetwork()?.let { network ->
+            runCatching { network.bindSocket(socket) }
+        }
+        socket.tcpNoDelay = true
+        val connected = runCatching {
+            socket.connect(InetSocketAddress(address, connectPort), SSH_CONNECT_TIMEOUT_MS)
+        }
+        if (connected.isFailure) {
+            runCatching { socket.close() }
+            val error = connected.exceptionOrNull()
+            DiagnosticLog.log(
+                "TRANSPORT",
+                "ssh connect failed host=$connectHost port=$connectPort " +
+                    "error=${error?.javaClass?.simpleName} message=${error?.message}",
+            )
+            onRoundExhausted("Tidak bisa menghubungi server SSH: ${error?.message ?: "timeout"}")
+            return
+        }
+        DiagnosticLog.log(
+            "TRANSPORT",
+            "ssh socket local=${socket.localAddress.hostAddress}:${socket.localPort} " +
+                "remote=${address.hostAddress}:$connectPort proxy=${settings.proxyEnabled}",
+        )
+
+        val descriptor = tun ?: establishTun(identity.ipv4, identity.ipv6)
+        if (descriptor == null) {
+            runCatching { socket.close() }
+            failAndStop("Alamat WARP tidak valid")
+            return
+        }
+        tun = descriptor
+
+        val tcpDescriptor = runCatching { ParcelFileDescriptor.fromSocket(socket) }.getOrNull()
+        if (tcpDescriptor == null) {
+            runCatching { socket.close() }
+            onRoundExhausted("Gagal mengambil socket SSH")
+            return
+        }
+
+        sshSocket = socket
+        sshPfd = tcpDescriptor
+
+        val handle = NativeCore.startSsh(
+            descriptor.fd,
+            tcpDescriptor.fd,
+            settings.host,
+            settings.port,
+            settings.user,
+            settings.password,
+            settings.privateKey,
+            settings.hostKeyPin,
+            settings.proxyKind,
+            settings.proxyHost,
+            settings.proxyPort,
+            settings.proxyUser,
+            settings.proxyPassword,
+            settings.payload,
+            tunIpv4.orEmpty(),
+            1280,
+        )
+
+        if (handle == 0L) {
+            closeTransport()
+            onRoundExhausted("Gagal memulai SSH")
+            return
+        }
+        if (!tunnelRequested) {
+            runCatching { NativeCore.stop(handle) }
+            closeResources()
+            return
+        }
+
+        setNativeHandle(handle)
+        markTransportStarted(TunnelTransport.SSH)
     }
 
     private fun markTransportStarted(transport: TunnelTransport) {
@@ -677,6 +789,7 @@ class LintasVpnService : VpnService() {
                                 failAndStop("MASQUE belum siap")
                             }
                         }
+                        VpnProtocol.SSH -> startSshTunnel(identity)
                     }
                 } finally {
                     transportTransition = false
@@ -849,7 +962,9 @@ class LintasVpnService : VpnService() {
     }
 
     private fun scheduleHandshakeRetry(reason: String) {
-        if (currentProtocol == VpnProtocol.MASQUE) {
+        if (currentProtocol == VpnProtocol.SSH) {
+            scheduleReconnect(reason, immediate = true)
+        } else if (currentProtocol == VpnProtocol.MASQUE) {
             scheduleReconnect(reason, immediate = true, nextMasqueAttempt = true)
         } else {
             scheduleReconnect(reason, immediate = true, nextWireGuardAttempt = true)
@@ -1151,7 +1266,11 @@ class LintasVpnService : VpnService() {
     private fun sendProbe() {
         scope.launch {
             val transport = VpnController.state.value.transport
-            if (tun == null || (transport != TunnelTransport.WIREGUARD && transport != TunnelTransport.MASQUE)) {
+            if (tun == null || transport == null ||
+                (transport != TunnelTransport.WIREGUARD &&
+                    transport != TunnelTransport.MASQUE &&
+                    transport != TunnelTransport.SSH)
+            ) {
                 VpnController.probeFailure("Tunnel belum siap")
                 return@launch
             }
@@ -1286,6 +1405,10 @@ class LintasVpnService : VpnService() {
         udpPfd = null
         runCatching { udpSocket?.close() }
         udpSocket = null
+        runCatching { sshPfd?.close() }
+        sshPfd = null
+        runCatching { sshSocket?.close() }
+        sshSocket = null
     }
 
     /**
@@ -1467,12 +1590,14 @@ class LintasVpnService : VpnService() {
     companion object {
         const val ACTION_START = "app.lintas.action.START"
         const val ACTION_START_MASQUE = "app.lintas.action.START_MASQUE"
+        const val ACTION_START_SSH = "app.lintas.action.START_SSH"
         const val ACTION_STOP = "app.lintas.action.STOP"
         const val ACTION_SWITCH = "app.lintas.action.SWITCH"
         const val ACTION_PROBE = "app.lintas.action.PROBE"
         const val EXTRA_PROTOCOL = "app.lintas.extra.PROTOCOL"
         private const val TAG = "LintasVpn"
         private const val MASQUE_SNI = "consumer-masque.cloudflareclient.com"
+        private const val SSH_CONNECT_TIMEOUT_MS = 20_000
         private const val CHANNEL_ID = "lintas_vpn"
         private const val NOTIFICATION_ID = 1
         private const val RECONNECT_DEBOUNCE_MS = 1200L

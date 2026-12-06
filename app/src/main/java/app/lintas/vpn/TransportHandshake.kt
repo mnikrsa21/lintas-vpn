@@ -17,6 +17,9 @@ internal object TransportHandshake {
      */
     fun timeoutTicks(transport: TunnelTransport): Int = when (transport) {
         TunnelTransport.MASQUE -> 15
+        // SSH needs the TCP connect, key exchange, authentication and the first
+        // direct-tcpip channel before anything can be proven.
+        TunnelTransport.SSH -> 20
         else -> 5
     }
 

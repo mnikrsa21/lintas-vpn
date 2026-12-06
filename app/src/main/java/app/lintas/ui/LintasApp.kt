@@ -120,6 +120,7 @@ import app.lintas.vpn.TunnelTransport
 import app.lintas.vpn.VpnController
 import app.lintas.vpn.VpnPreferences
 import app.lintas.vpn.VpnProtocol
+import app.lintas.vpn.SshSettingsStore
 import app.lintas.warp.WarpCheckState
 import app.lintas.warp.WarpController
 import app.lintas.warp.WarpIdentity
@@ -163,6 +164,7 @@ fun LintasApp(
 
     var showSplitTunnel by rememberSaveable { mutableStateOf(false) }
     var showDnsResolver by rememberSaveable { mutableStateOf(false) }
+    var showSshSettings by rememberSaveable { mutableStateOf(false) }
     var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
     var showDisconnect by rememberSaveable { mutableStateOf(false) }
     var showWarpPlus by rememberSaveable { mutableStateOf(false) }
@@ -183,6 +185,9 @@ fun LintasApp(
     val nowMillis = rememberNow(connected || tunnel.holding)
     val downloadSpeed = rememberDownloadSpeed(tunnel)
     val updateAvailable = update.status == UpdateStatus.AVAILABLE
+    val sshConfigured = remember(showSshSettings) {
+        SshSettingsStore.load(context).isConfigured
+    }
 
     LaunchedEffect(Unit) {
         DiagnosticLog.initialize(context)
@@ -207,6 +212,11 @@ fun LintasApp(
         val shown = toastMessage ?: return@LaunchedEffect
         delay(2600L)
         if (toastMessage == shown) toastMessage = null
+    }
+
+    if (showSshSettings) {
+        SshSettingsScreen(onBack = { showSshSettings = false })
+        return
     }
 
     if (showSplitTunnel) {
@@ -282,6 +292,8 @@ fun LintasApp(
                                 "${next.label.uppercase(Locale.US)} DIPILIH"
                             }
                         },
+                        sshConfigured = sshConfigured,
+                        onOpenSsh = { showSshSettings = true },
                         onWarpRegister = { WarpController.register(context) },
                         onWarpEnroll = { WarpController.enroll(context) },
                         onOpenWarpPlus = {
@@ -1012,7 +1024,11 @@ private fun VisaCard(
         reconnecting -> "—"
         connecting -> "—"
         testMode -> "TUN"
-        connected -> if (protocol == VpnProtocol.MASQUE) "443" else "2408"
+        connected -> when (protocol) {
+            VpnProtocol.MASQUE -> "443"
+            VpnProtocol.SSH -> "TCP"
+            VpnProtocol.WIREGUARD -> "2408"
+        }
         else -> "—"
     }
     val protocolLabel = if (connected) protocol.label.uppercase(Locale.US) else "—"
@@ -2266,6 +2282,8 @@ private fun DocumentsScreen(
     tunnel: TunnelState,
     protocol: VpnProtocol,
     onProtocol: (VpnProtocol) -> Unit,
+    sshConfigured: Boolean,
+    onOpenSsh: () -> Unit,
     onWarpRegister: () -> Unit,
     onWarpEnroll: () -> Unit,
     onOpenWarpPlus: () -> Unit,
@@ -2438,6 +2456,15 @@ private fun DocumentsScreen(
                 modifier = Modifier.weight(1f),
             )
         }
+        Spacer(Modifier.height(8.dp))
+        ProtocolCard(
+            code = "SS",
+            title = "SSH",
+            subtitle = if (sshConfigured) "Akun SSH · payload" else "Belum diatur",
+            selected = protocol == VpnProtocol.SSH,
+            onClick = { onProtocol(VpnProtocol.SSH) },
+            modifier = Modifier.fillMaxWidth(),
+        )
         Text(
             protocolNote,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
@@ -2447,6 +2474,29 @@ private fun DocumentsScreen(
 
         SectionLabel("PREFERENSI")
         Column(modifier = Modifier.fillMaxWidth()) {
+            PreferenceRow(
+                title = "Akun SSH",
+                subtitle = if (sshConfigured) {
+                    "Server, kredensial, payload, dan proxy."
+                } else {
+                    "Belum diatur. Isi untuk memakai protokol SSH."
+                },
+                onClick = onOpenSsh,
+                trailing = {
+                    Text(
+                        if (sshConfigured) "Siap" else "Atur",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                        color = if (sshConfigured) PaperMuted else StampOrange,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "›",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                        color = PaperFaint,
+                    )
+                },
+            )
+            HorizontalDivider(color = PaperLine.copy(alpha = 0.65f), thickness = 1.dp)
             PreferenceRow(
                 title = "Split tunnel",
                 subtitle = "Kelola aplikasi yang tidak melewati WARP.",
@@ -3357,12 +3407,14 @@ private fun formatDuration(startedAtMillis: Long?, nowMillis: Long = System.curr
 private fun sessionProtocolOf(tunnel: TunnelState): VpnProtocol? = when (tunnel.transport) {
     TunnelTransport.WIREGUARD -> VpnProtocol.WIREGUARD
     TunnelTransport.MASQUE -> VpnProtocol.MASQUE
+    TunnelTransport.SSH -> VpnProtocol.SSH
     else -> null
 }
 
 private fun transportLabel(transport: TunnelTransport?): String = when (transport) {
     TunnelTransport.MASQUE -> "MASQUE"
     TunnelTransport.WIREGUARD -> "WireGuard"
+    TunnelTransport.SSH -> "SSH"
     TunnelTransport.SPIKE -> "TUN"
     null -> "—"
 }
@@ -3388,6 +3440,7 @@ private fun endpointLabel(
                 null
             }
         }
+        VpnProtocol.SSH -> "SSH"
     } ?: "Belum tersedia"
 }
 

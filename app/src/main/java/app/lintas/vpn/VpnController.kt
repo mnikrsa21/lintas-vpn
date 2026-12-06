@@ -19,6 +19,7 @@ enum class TunnelTransport {
     SPIKE,
     WIREGUARD,
     MASQUE,
+    SSH,
 }
 
 enum class ProbeStatus {
@@ -62,10 +63,10 @@ object VpnController {
     fun start(context: Context, protocol: VpnProtocol = VpnProtocol.WIREGUARD) {
         _state.value = TunnelState(status = TunnelStatus.CONNECTING)
         _probeState.value = ProbeState()
-        val action = if (protocol == VpnProtocol.MASQUE) {
-            LintasVpnService.ACTION_START_MASQUE
-        } else {
-            LintasVpnService.ACTION_START
+        val action = when (protocol) {
+            VpnProtocol.MASQUE -> LintasVpnService.ACTION_START_MASQUE
+            VpnProtocol.SSH -> LintasVpnService.ACTION_START_SSH
+            VpnProtocol.WIREGUARD -> LintasVpnService.ACTION_START
         }
         val intent = Intent(context, LintasVpnService::class.java).setAction(action)
         ContextCompat.startForegroundService(context, intent)
