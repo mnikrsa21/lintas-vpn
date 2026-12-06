@@ -1,0 +1,122 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "SDK root: $sdk_root"
+          yes | sdkmanager --licenses >/dev/null || true
+          if [ ! -d "$sdk_root/ndk/27.0.12077973" ]; then
+            sdkmanager --install "ndk;27.0.12077973"
+          fi
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build perl nasm libclang-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - name: Build Rust core
+        working-directory: core
+        run: |
+          cargo ndk --version
+          cargo ndk -t arm64-v8a -t x86_64 --platform 29 \
+            -o ../app/src/main/jniLibs build --release
+          sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          cp "$sysroot/aarch64-linux-android/libc++_shared.so" ../app/src/main/jniLibs/arm64-v8a/
+          cp "$sysroot/x86_64-linux-android/libc++_shared.so" ../app/src/main/jniLibs/x86_64/
+          find ../app/src/main/jniLibs -type f -exec ls -lh {} \;
+
+      - name: Build APKs
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          chmod +x gradlew
+          args=""
+          if [ -n "$TAG_NAME" ]; then
+            args="-PlintasVersionName=${TAG_NAME#v}"
+          fi
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease $args
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: lintas-apk-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summarize
+        run: |
+          {
+            echo "## Lintas APK"
+            echo ""
+            ls -lh app/build/outputs/apk/debug/app-debug.apk \
+                   app/build/outputs/apk/release/app-release-unsigned.apk
+            echo ""
+            sha256sum app/build/outputs/apk/debug/app-debug.apk \
+                      app/build/outputs/apk/release/app-release-unsigned.apk
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          generate_release_notes: true
