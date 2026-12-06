@@ -57,6 +57,9 @@ struct Flow {
     handle: SocketHandle,
     to_ssh: mpsc::Sender<ToSsh>,
     from_ssh: mpsc::Receiver<FromSsh>,
+    /// Cancelled when the socket closes, so a parked channel task cannot
+    /// outlive the flow.
+    task: tokio::task::JoinHandle<()>,
     /// SSH -> app bytes that did not fit in the smoltcp send buffer.
     pending_up: Vec<u8>,
     /// App -> SSH bytes queued for the channel task.
@@ -279,6 +282,7 @@ fn ensure_flow<H>(
         }
     }
     if let Some(old) = flows.remove(&local_port) {
+        old.task.abort();
         sockets.remove(old.handle);
     }
 
@@ -297,7 +301,7 @@ fn ensure_flow<H>(
 
     let (to_ssh, to_rx) = mpsc::channel(FLOW_CHANNEL);
     let (from_tx, from_ssh) = mpsc::channel(FLOW_CHANNEL);
-    tokio::spawn(flow_task(
+    let task = tokio::spawn(flow_task(
         session.clone(),
         remote.0,
         remote.1,
@@ -311,6 +315,7 @@ fn ensure_flow<H>(
             handle,
             to_ssh,
             from_ssh,
+            task,
             pending_up: Vec::new(),
             pending_down: Vec::new(),
             active: false,
@@ -400,6 +405,7 @@ fn pump(sockets: &mut SocketSet<'static>, flows: &mut HashMap<u16, Flow>) {
         .collect();
     for port in dead {
         if let Some(flow) = flows.remove(&port) {
+            flow.task.abort();
             sockets.remove(flow.handle);
         }
     }

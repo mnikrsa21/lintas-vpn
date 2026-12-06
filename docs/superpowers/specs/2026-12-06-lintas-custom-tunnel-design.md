@@ -1,7 +1,8 @@
 # Lintas Custom Tunnel: Payload, Proxy, SSH, Relay
 
 **Date:** 2026-12-06
-**Status:** Phase 1 implemented (payload/proxy primitives, unit-tested)
+**Status:** Phase 2 implemented (SSH + tun2socks, built on CI); relay blocked
+on a server-side daemon
 **Scope:** A user-configurable connect path that writes a payload once, optionally
 through a proxy, for two new modes: SSH and WARP-over-WebSocket.
 
@@ -182,14 +183,21 @@ such limit because it carries WireGuard, which is UDP itself.
 - 17 unit tests, runnable without Android:
   `rustc --edition 2021 --test core/src/custom/mod.rs -o /tmp/custom_tests`
 
-**Phase 2 — SSH mode**
+**Phase 2 — SSH mode (implemented)**
 - Add `russh`, `tokio`, `smoltcp` to `core/Cargo.toml`.
 - `core/src/custom/ssh.rs`: session, auth, host key pin, `direct-tcpip`.
 - `core/src/custom/tun2socks.rs`: smoltcp device over the TUN fd, flow table,
   DNS-over-TCP.
 - JNI: `NativeCore.startSsh(...)`; service connect path and reconnect wiring.
 - Settings model, encrypted secrets, Dokumen editor.
-- Tests: flow table and DNS framing on the host; local `sshd` on the emulator.
+
+Known limits of this cut:
+- TCP over IPv4 only. IPv6 TCP destinations and non-DNS UDP are dropped;
+  apps fall back to IPv4, and the "UDP tidak didukung" counters are logged.
+- DNS is answered by re-framing each query as DNS-over-TCP to the resolver
+  Android registered. Strict Private DNS (DoT) cannot pass.
+- Flow tests and a local `sshd` run still need an emulator with a TUN; the
+  build itself is verified on CI.
 
 **Phase 3 — relay mode**
 - `core/src/custom/ws.rs`: upgrade, binary frames, length-prefixed datagrams.
